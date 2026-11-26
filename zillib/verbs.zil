@@ -529,10 +529,10 @@ Returns:
     <DIROUT -3>
     <SET MAX <GET ,TEMPTABLE 0>>
     <COND (.MAX
-           <INC MAX>
-           <DO (I 2 .MAX)
+           <SET MAX <+ .MAX ,WORD-SIZE -1>>
+           <DO (I ,WORD-SIZE .MAX)
                <SET C <GETB ,TEMPTABLE .I>>
-               <AND <=? .I 2> <SET C <UPPERCASE-CHAR .C>>>
+               <AND <=? .I ,WORD-SIZE> <SET C <UPPERCASE-CHAR .C>>>
                <PRINTC .C>>)>
     <RTRUE>>
 
@@ -546,10 +546,10 @@ Returns:
     <DIROUT -3>
     <SET MAX <GET ,TEMPTABLE 0>>
     <COND (.MAX
-           <INC MAX>
-           <DO (I 2 .MAX)
+           <SET MAX <+ .MAX ,WORD-SIZE -1>>
+           <DO (I ,WORD-SIZE .MAX)
                <SET C <GETB ,TEMPTABLE .I>>
-               <AND <=? .I 2> <SET C <UPPERCASE-CHAR .C>>>
+               <AND <=? .I ,WORD-SIZE> <SET C <UPPERCASE-CHAR .C>>>
                <PRINTC .C>>)>
     <RTRUE>>
 
