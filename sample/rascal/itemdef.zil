@@ -592,6 +592,7 @@ Returns:
 
 <ROUTINE TREASURE-ARTICLE (ID)
     <COND (<==? .ID ,TREASURE-AMULET ,TREASURE-IOLITE> "an")
+          (<==? .ID ,TREASURE-TROPHY> "the")
           (ELSE "a")>>
 
 ;"Maps a treasure ID to the trader buy price.
