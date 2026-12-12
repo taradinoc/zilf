@@ -24,6 +24,30 @@ namespace Zilf.Tests.Integration
     [TestClass, TestCategory("Compiler"), TestCategory("Glulx16")]
     public class Glulx16Tests : IntegrationTestClass
     {
+        /// <summary>Stream 3 writes a two-byte count and starts text immediately after it.</summary>
+        [TestMethod]
+        public async Task OutputStream3UsesOneGlulx16WordForLength()
+        {
+            // An empty capture must clear the length without touching the first text byte.
+            // FyreVM lacks glk_stream_get_position, so check nonempty output by its bytes.
+            await AssertRoutine("", """
+                <PUT ,BUF 0 123>
+                <PUTB ,BUF 2 88>
+                <DIROUT 3 ,BUF>
+                <DIROUT -3>
+                <PRINTN <GET ,BUF 0>>
+                <PRINTC <GETB ,BUF 2>>
+                <DIROUT 3 ,BUF>
+                <PRINTD ,ROBERT>
+                <DIROUT -3>
+                <DO (I 2 7) <PRINTC <GETB ,BUF .I>>>
+                """)
+                .InGlulx16()
+                .WithGlobal("<GLOBAL BUF <ITABLE 16 (BYTE) 0>>")
+                .WithGlobal("<OBJECT ROBERT (DESC \"Robert\")>")
+                .OutputsAsync("0XRobert");
+        }
+
         [TestMethod]
         public async Task Read_Populates_Readbuf_And_Lexbuf_Like_V3()
         {

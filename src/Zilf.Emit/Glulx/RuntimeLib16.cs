@@ -33,6 +33,15 @@ namespace Zilf.Emit.Glulx
     /// </summary>
     class RuntimeLib16 : RuntimeLib
     {
+        /// <summary>Leave two bytes for the length at the start of the output table.</summary>
+        [RuntimeFunc(nameof(glk_defines))]
+        public new const string enable_output_stream_3 = OpenMemoryStream + "add table 2 -> push" + SelectMemoryStream;
+
+        /// <summary>Write the 16-bit length without overwriting the first two captured bytes.</summary>
+        [RuntimeFunc(nameof(glk_defines))]
+        public new const string disable_output_stream_3 =
+            GetMemoryStreamLength + "astores pop 0 pop" + CloseMemoryStream;
+
         #region Arithmetic and tables
 
         [RuntimeFunc]

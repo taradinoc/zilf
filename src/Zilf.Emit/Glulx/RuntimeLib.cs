@@ -669,7 +669,10 @@ namespace Zilf.Emit.Glulx
             return";
 
         [RuntimeFunc(nameof(glk_defines))]
-        public const string enable_output_stream_3 = @"
+        public const string enable_output_stream_3 = OpenMemoryStream + "add table 4 -> push" + SelectMemoryStream;
+
+        // Stream 3 reserves one target word for the byte count before the captured text.
+        private protected const string OpenMemoryStream = @"
             function
             local table
             local width
@@ -682,14 +685,18 @@ namespace Zilf.Emit.Glulx
             push 0
             push filemode_Write
             push MAX_OUTPUT_BUFFER
-            add table 4 -> push
+            ";
+
+        private protected const string SelectMemoryStream = @"
             glk glk_stream_open_memory 4 -> push
             ; Select it
             glk glk_stream_set_current 1
             return";
 
         [RuntimeFunc(nameof(glk_defines))]
-        public const string disable_output_stream_3 = @"
+        public const string disable_output_stream_3 = GetMemoryStreamLength + "astore pop 0 pop" + CloseMemoryStream;
+
+        private protected const string GetMemoryStreamLength = @"
             function
             local stream
             ; Get current stream and decrement stream stack pointer
@@ -699,7 +706,9 @@ namespace Zilf.Emit.Glulx
             push stream
             glk glk_stream_get_position 1 -> push
             aload gg_stream_table_stack [gg_prev_stream_sp] -> push
-            astore pop 0 pop
+            ";
+
+        private protected const string CloseMemoryStream = @"
             ; Close current stream
             push 0
             push stream
