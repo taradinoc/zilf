@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace Zilf.Emit.Intermediate
 {
@@ -48,7 +49,9 @@ namespace Zilf.Emit.Intermediate
             FinalizeRoutine();
         }
 
-        internal void FinalizeRoutine()
+        internal void FinalizeRoutine() => LowerRoutine(OptimizeRoutine());
+
+        private int OptimizeRoutine()
         {
             if (!finished)
                 throw new InvalidOperationException("The routine has not been finished.");
@@ -56,20 +59,21 @@ namespace Zilf.Emit.Intermediate
                 throw new InvalidOperationException("The routine has already been finalized.");
             finalized = true;
 
-            IEnumerable<IrOptimizationStat> optimizationStatistics;
             var phiCount = routine.PromoteLocalsToSsa(locals);
             if (optimize)
-            {
                 optimizer.Optimize(routine);
-                optimizationStatistics = optimizer.GetStatistics().Concat(phiCount == 0
-                    ? []
-                    : [new IrOptimizationStat("SSA phi nodes", phiCount)]);
-            }
             else
-            {
                 routine.Verify();
-                optimizationStatistics = [];
-            }
+            return phiCount;
+        }
+
+        private void LowerRoutine(int phiCount)
+        {
+            IEnumerable<IrOptimizationStat> optimizationStatistics = optimize
+                ? optimizer.GetStatistics().Concat(phiCount == 0
+                    ? []
+                    : [new IrOptimizationStat("SSA phi nodes", phiCount)])
+                : [];
             recordOptimizationStats?.Invoke(optimizationStatistics.Concat(recordingStatistics.Select(pair =>
                 new IrOptimizationStat($"Recorded opaque: {pair.Key}", pair.Value))).Concat(
                 readOnlyPointerGlobals == 0 ? [] :
@@ -137,13 +141,42 @@ namespace Zilf.Emit.Intermediate
                         global.DefaultValue is IrRoutineBuilder)
                     .ToDictionary(global => global,
                         global => ((IrRoutineBuilder)global.DefaultValue!).EffectSummary);
-            foreach (var routine in routines)
+            var ordered = routines.ToArray();
+            var phiCounts = new int[ordered.Length];
+            void Optimize(int index)
             {
-                routine.PrepareReadOnlyPointerGlobals(readOnlyGlobals);
-                routine.PrepareReadOnlyRoutineGlobals(readOnlyRoutineGlobals);
-                routine.FinalizeRoutine();
+                var builder = ordered[index];
+                builder.PrepareReadOnlyPointerGlobals(readOnlyGlobals);
+                builder.PrepareReadOnlyRoutineGlobals(readOnlyRoutineGlobals);
+                phiCounts[index] = builder.OptimizeRoutine();
             }
+
+            // An indirect call can trigger Close again, updating summaries shared by other
+            // routines. Finish all earlier readers before allowing that update, in source order.
+            var start = 0;
+            for (var i = 0; i <= ordered.Length; i++)
+            {
+                if (i < ordered.Length && !ordered[i].HasUnresolvedCall())
+                    continue;
+
+                if (i - start > 1 && Environment.ProcessorCount > 1)
+                    Parallel.For(start, i, Optimize);
+                else
+                    for (var j = start; j < i; j++)
+                        Optimize(j);
+
+                if (i < ordered.Length)
+                    Optimize(i);
+                start = i + 1;
+            }
+
+            // Statistics and the output stream are shared by the game builder.
+            for (var i = 0; i < ordered.Length; i++)
+                ordered[i].LowerRoutine(phiCounts[i]);
         }
+
+        private bool HasUnresolvedCall() => routine.Blocks.Any(block => block.Instructions.Any(instruction =>
+            instruction.Effect == IrEffect.Call && instruction.CallSummary == null));
 
         private void PrepareReadOnlyRoutineGlobals(
             IReadOnlyDictionary<IGlobalBuilder, IrRoutineEffectSummary> readOnlyGlobals)

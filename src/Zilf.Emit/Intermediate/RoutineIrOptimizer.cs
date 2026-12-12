@@ -90,8 +90,7 @@ namespace Zilf.Emit.Intermediate
             Record("SCCP constants", sccpConstants);
             SimplifyControlFlow(routine);
             RemoveUnreachableBlocks(routine);
-            CreateLoopPreheaders(routine);
-            var cfg = CfgAnalysis.Create(routine);
+            var cfg = CreateLoopPreheaders(routine);
             SimplifyInductionVariables(routine, cfg);
             LoopInvariantCodeMotion(routine, cfg);
             EliminatePartialRedundancies(routine, cfg);

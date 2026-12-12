@@ -22,6 +22,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Zilf.Common.StringEncoding;
 using Zilf.Emit.Intermediate;
 
@@ -68,6 +69,7 @@ namespace Zilf.Emit.Zap
         readonly List<TableBuilder> pureTables = new(10);
         readonly List<WordBuilder> vocabulary = new(100);
         readonly IrRoutineCoordinator irRoutineCoordinator = new();
+        private List<RoutineBuilder>? pendingPeepholes;
         readonly HashSet<char> siBreaks = new();
         readonly Dictionary<string, IOperand> stringPool = new(100);
         readonly Dictionary<int, NumericOperand> numberPool = new(50);
@@ -563,10 +565,29 @@ namespace Zilf.Emit.Zap
 #endif
         }
 
+        internal bool DeferPeepholeOptimization(RoutineBuilder routine)
+        {
+            if (pendingPeepholes == null)
+                return false;
+            pendingPeepholes.Add(routine);
+            return true;
+        }
+
         public void Finish()
         {
             irRoutineCoordinator.SetPropertyRoutineTargets(BuildPropertyRoutineTargets());
+            // Debug file numbers are assigned during both lowering and output. Keep those
+            // operations interleaved for debug builds, and batch only independent buffers.
+            if (debug == null && irRoutineCoordinator.PendingCount > 1 && Environment.ProcessorCount > 1)
+                pendingPeepholes = [];
             irRoutineCoordinator.FinalizeRoutines();
+            if (pendingPeepholes != null)
+            {
+                Parallel.ForEach(pendingPeepholes, static routine => routine.Optimize());
+                foreach (var routine in pendingPeepholes)
+                    routine.WriteRoutine();
+                pendingPeepholes = null;
+            }
 
             // finish main file
             writer.WriteLine();

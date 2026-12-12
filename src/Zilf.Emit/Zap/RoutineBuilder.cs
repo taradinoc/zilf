@@ -902,9 +902,15 @@ namespace Zilf.Emit.Zap
 
         public void Finish()
         {
-            game.WriteOutput(string.Empty);
+            if (game.DeferPeepholeOptimization(this))
+                return;
+            Optimize();
+            WriteRoutine();
+        }
 
-            var sb = new StringBuilder();
+        private void WriteHeader(StringBuilder sb)
+        {
+            game.WriteOutput(string.Empty);
 
             // write routine header
             if (game.debug != null)
@@ -956,7 +962,10 @@ namespace Zilf.Emit.Zap
             {
                 game.WriteOutput("START::");
             }
+        }
 
+        internal void Optimize()
+        {
             // write preamble
             var preamble = new PeepholeBuffer<ZapCode>();
             preamble.MarkLabel(RoutineStart);
@@ -1000,8 +1009,16 @@ namespace Zilf.Emit.Zap
 
             peep.InsertBufferFirst(preamble);
 
+            peep.Optimize();
+        }
+
+        internal void WriteRoutine()
+        {
+            var sb = new StringBuilder();
+            WriteHeader(sb);
+
             // write routine body
-            peep.Finish((label, code, dest, type) =>
+            peep.Emit((label, code, dest, type) =>
             {
                 if (code.DebugText != null)
                     game.WriteOutput(INDENT + code.DebugText);

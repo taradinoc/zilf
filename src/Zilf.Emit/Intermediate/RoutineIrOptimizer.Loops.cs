@@ -30,11 +30,13 @@ namespace Zilf.Emit.Intermediate
         /// predecessor edges and merging their phi contributions in the new preheader.
         /// </summary>
         /// <param name="routine">The routine to transform.</param>
-        private void CreateLoopPreheaders(RoutineIr routine)
+        private CfgAnalysis CreateLoopPreheaders(RoutineIr routine)
         {
+            var cfg = CfgAnalysis.Create(routine);
             if (createPreheader == null)
-                return;
-            foreach (var loop in CfgAnalysis.Create(routine).Loops.Where(loop => loop.Preheader == null)
+                return cfg;
+            var changed = false;
+            foreach (var loop in cfg.Loops.Where(loop => loop.Preheader == null)
                 .OrderBy(loop => loop.Blocks.Count).ToArray())
             {
                 var external = loop.Header.Predecessors.Where(predecessor => !loop.Blocks.Contains(predecessor))
@@ -73,7 +75,9 @@ namespace Zilf.Emit.Intermediate
                 }
                 routine.RebuildPredecessors();
                 Record("Preheaders created");
+                changed = true;
             }
+            return changed ? CfgAnalysis.Create(routine) : cfg;
         }
 
         /// <summary>

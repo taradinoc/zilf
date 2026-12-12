@@ -20,10 +20,18 @@ Cornerstone still emits directly and does not use this IR. Zap and Glulx retain 
 lowering for target-specific instruction selection and encoding idioms.
 
 For Zap and Glulx, routine `Finish` seals and verifies the IR. The game builder retains sealed routines until its own
-`Finish`, then optimizes and lowers them in routine-finish order, matching the historical emission order. This gives
-every optimizer invocation a closed set of
-completed call summaries. Directly constructed `IrRoutineBuilder` instances still finalize immediately for isolated
-backend and unit-test use.
+`Finish`, then closes call summaries before optimizing routines. Independent routines can run in parallel.
+When a routine has an unresolved call, the builder waits for earlier optimizations and runs that routine alone.
+Resolving an indirect call can close the call graph again and change shared summaries. Preserve that ordering when
+adding any other operation that changes shared state.
+
+Optimizer callbacks that allocate locals or labels must only affect their own routine. Statistics collection and
+lowering still run serially in routine-finish order. Directly constructed `IrRoutineBuilder` instances still finalize
+immediately for isolated backend and unit-test use.
+
+On multicore machines, Zap can optimize the resulting peephole buffers in parallel. It writes the optimized
+routines and collects abbreviation data in finish order. When emitting debug information, keep peephole work
+and writing interleaved with lowering because both can assign debug file numbers.
 
 `IRoutineBuilder` is the boundary between the compiler and emission layer. Keep that public interface source-compatible
 unless a task explicitly requires an API change.
@@ -302,6 +310,18 @@ dotnet test Zilf.sln -c Debug --filter "TestCategory!=Slow"
 
 Run the complete solution suite, including slow real-world projects, before finishing substantial optimizer work.
 Always run tests through `Zilf.sln`.
+
+## Measuring optimizer performance
+
+Use `tools/benchmark-optimizer.ps1` with separate output directories for the baseline and revised Release builds.
+For each revision subtract Rascal's median `-O1` time from its median `-O3` time. Compare the two gaps and report
+both absolute times. Keep the machine and processor count fixed. Run timing trials separately from tests and
+instrumented builds. Use Advent and Zork I to check for regressions.
+
+GVN tracks region and exact memory versions in indexed arrays. Precomputed write lists update the affected slots.
+A merge has a stable version per block and slot so loop iterations converge. In Release, GVN skips analysis if
+no two initial candidates could match. Its filter must account for every operand normalization used by GVN.
+Refresh phi operands from their predecessor mappings even on this path. Debug builds run the pass for statistics.
 
 ## Promising future work
 

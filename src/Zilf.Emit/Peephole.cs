@@ -461,7 +461,12 @@ namespace Zilf.Emit
         public void Finish(Action<ILabel?, TCode, ILabel?, PeepholeLineType> handler)
         {
             Optimize();
+            Emit(handler);
+        }
 
+        /// <summary>Replays the lines after optimization, in output order.</summary>
+        internal void Emit(Action<ILabel?, TCode, ILabel?, PeepholeLineType> handler)
+        {
             foreach (var line in lines)
                 handler(line.Label, line.Code, line.TargetLabel, line.Type);
         }
@@ -530,7 +535,7 @@ namespace Zilf.Emit
             }
         }
 
-        void Optimize()
+        internal void Optimize()
         {
             // apply alias mappings and link lines to each other
             var labelMap = new Dictionary<ILabel, Line>();

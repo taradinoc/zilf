@@ -1475,6 +1475,40 @@ namespace Zilf.Emit.Tests
         }
 
         [TestMethod]
+        [DataRow(0, 2)]
+        [DataRow(1, 1)]
+        public void Gvn_Tracks_Exact_Writes_At_A_Join(int writeOffset, int expectedLoads)
+        {
+            var routine = new RoutineIr();
+            var changed = routine.CreateBlock();
+            var unchanged = routine.CreateBlock();
+            var join = routine.CreateBlock();
+            var table = routine.CreateValue();
+            var index = routine.CreateValue();
+            var firstHome = Mock.Of<IVariable>();
+            var allocation = new object();
+            var read = new IrMemoryIdentity(IrMemoryRegion.Tables, allocation, 0, 1);
+            var first = routine.Append(routine.Entry, IrOpcode.LoadByte, [table, index], IrEffect.ReadMemory,
+                new IrLoweringOperation(_ => { }, firstHome), readRegions: IrMemoryRegion.Tables, readIdentity: read);
+            routine.Append(routine.Entry, IrOpcode.TargetOperation, [first.Result!], IrEffect.InputOutput,
+                hasResult: false);
+            routine.Entry.Terminator = new IrTerminator.Branch(routine.CreateValue(), changed, unchanged);
+            routine.Append(changed, IrOpcode.TargetOperation, [], IrEffect.WriteMemory, hasResult: false,
+                writeRegions: IrMemoryRegion.Tables,
+                writeIdentity: new IrMemoryIdentity(IrMemoryRegion.Tables, allocation, writeOffset, 1));
+            changed.Terminator = new IrTerminator.Jump(join);
+            unchanged.Terminator = new IrTerminator.Jump(join);
+            var second = routine.Append(join, IrOpcode.LoadByte, [table, index], IrEffect.ReadMemory,
+                new IrLoweringOperation(_ => { }, firstHome), readRegions: IrMemoryRegion.Tables, readIdentity: read);
+            join.Terminator = new IrTerminator.Return(second.Result);
+
+            new RoutineIrOptimizer().Optimize(routine);
+
+            Assert.AreEqual(expectedLoads, routine.Blocks.SelectMany(block => block.Instructions)
+                .Count(instruction => instruction.Opcode == IrOpcode.LoadByte));
+        }
+
+        [TestMethod]
         public void Licm_Hoists_Invariant_Arithmetic_Into_Existing_Preheader()
         {
             var routine = new RoutineIr();

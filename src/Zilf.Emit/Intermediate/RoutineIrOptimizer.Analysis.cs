@@ -543,149 +543,155 @@ namespace Zilf.Emit.Intermediate
                     .Distinct().ToArray();
                 if (regions.Length == 0 && exactIdentities.Length == 0)
                     return new([], []);
-                var initial = regions.ToDictionary(region => region, _ => nextVersion++);
-                var unknownWritesByInstruction = instructions.ToDictionary(instruction => instruction,
-                    GetUnknownWrittenRegions);
-                var writtenIdentitiesByInstruction = instructions.ToDictionary(instruction => instruction,
-                    instruction => GetWrittenIdentities(instruction).ToArray());
-                var identitiesByRegion = exactIdentities.GroupBy(identity => identity.Region)
-                    .ToDictionary(group => group.Key, group => group.ToArray());
-                var affectedIdentitiesByInstruction = instructions.ToDictionary(instruction => instruction,
-                    instruction => writtenIdentitiesByInstruction[instruction]
-                        .SelectMany(written => identitiesByRegion.GetValueOrDefault(written.Region) ?? [])
-                        .Distinct().Where(identity => writtenIdentitiesByInstruction[instruction]
-                            .Any(identity.MayAlias)).ToArray());
-                var exactInitial = exactIdentities.ToDictionary(identity => identity, _ => nextVersion++);
-                var writeVersions = routine.Blocks.SelectMany(block => block.Instructions)
-                    .SelectMany(instruction => regions.Where(region =>
-                            (unknownWritesByInstruction[instruction] & region) != 0)
-                        .Select(region => (instruction, region)))
-                    .ToDictionary(pair => pair, _ => nextVersion++);
-                var exactWriteVersions = routine.Blocks.SelectMany(block => block.Instructions)
-                    .SelectMany(instruction => affectedIdentitiesByInstruction[instruction]
-                        .Select(identity => (instruction, identity)))
-                    .ToDictionary(pair => pair, _ => nextVersion++);
-                var mergeVersions = routine.Blocks.SelectMany(block => regions.Select(region => (block, region)))
-                    .ToDictionary(pair => pair, _ => nextVersion++);
-                var exactMergeVersions = routine.Blocks
-                    .SelectMany(block => exactIdentities.Select(identity => (block, identity)))
-                    .ToDictionary(pair => pair, _ => nextVersion++);
-                var incoming = routine.Blocks.ToDictionary(block => block,
-                    _ => new Dictionary<IrMemoryRegion, int>(initial));
-                var outgoing = routine.Blocks.ToDictionary(block => block,
-                    _ => new Dictionary<IrMemoryRegion, int>(initial));
-                var exactIncoming = routine.Blocks.ToDictionary(block => block,
-                    _ => new Dictionary<IrMemoryIdentity, int>(exactInitial));
-                var exactOutgoing = routine.Blocks.ToDictionary(block => block,
-                    _ => new Dictionary<IrMemoryIdentity, int>(exactInitial));
-
-                var pendingBlocks = new Queue<IrBlock>(routine.Blocks);
-                var queuedBlocks = routine.Blocks.ToHashSet();
-                while (pendingBlocks.TryDequeue(out var block))
+                // Each slot tracks a region epoch or an exact location. Give each initial value,
+                // write and block merge a stable version across all visits to a loop.
+                var width = regions.Length + exactIdentities.Length;
+                var initial = new int[width];
+                for (var i = 0; i < width; i++)
+                    initial[i] = nextVersion++;
+                var writes = new Dictionary<IrInstruction, List<(int Slot, int Version)>>();
+                foreach (var instruction in instructions)
                 {
-                    queuedBlocks.Remove(block);
-                    var nextIn = new Dictionary<IrMemoryRegion, int>();
-                    foreach (var region in regions)
-                    {
-                        if (ReferenceEquals(block, routine.Entry) || block.Predecessors.Count == 0)
-                            nextIn[region] = initial[region];
-                        else
-                        {
-                            var versions = block.Predecessors.Select(predecessor => outgoing[predecessor][region])
-                                .Distinct().ToArray();
-                            nextIn[region] = versions.Length == 1 ? versions[0] : mergeVersions[(block, region)];
-                        }
-                    }
-                    var nextExactIn = new Dictionary<IrMemoryIdentity, int>();
-                    foreach (var identity in exactIdentities)
-                    {
-                        if (ReferenceEquals(block, routine.Entry) || block.Predecessors.Count == 0)
-                            nextExactIn[identity] = exactInitial[identity];
-                        else
-                        {
-                            var versions = block.Predecessors
-                                .Select(predecessor => exactOutgoing[predecessor][identity]).Distinct().ToArray();
-                            nextExactIn[identity] = versions.Length == 1
-                                ? versions[0]
-                                : exactMergeVersions[(block, identity)];
-                        }
-                    }
-                    var nextOut = new Dictionary<IrMemoryRegion, int>(nextIn);
-                    var nextExactOut = new Dictionary<IrMemoryIdentity, int>(nextExactIn);
-                    foreach (var instruction in block.Instructions)
-                    {
-                        var unknownWrites = unknownWritesByInstruction[instruction];
-                        foreach (var region in regions.Where(region => (unknownWrites & region) != 0))
-                        {
-                            nextOut[region] = writeVersions[(instruction, region)];
-                            foreach (var identity in exactIdentities.Where(identity => identity.Region == region))
-                                nextExactOut[identity] = writeVersions[(instruction, region)];
-                        }
-                        foreach (var identity in affectedIdentitiesByInstruction[instruction])
-                            nextExactOut[identity] = exactWriteVersions[(instruction, identity)];
-                    }
-                    if (!nextIn.SequenceEqual(incoming[block]))
-                        incoming[block] = nextIn;
-                    if (!nextExactIn.SequenceEqual(exactIncoming[block]))
-                        exactIncoming[block] = nextExactIn;
-                    var outgoingChanged = !nextOut.SequenceEqual(outgoing[block]) ||
-                        !nextExactOut.SequenceEqual(exactOutgoing[block]);
-                    if (!nextOut.SequenceEqual(outgoing[block]))
-                        outgoing[block] = nextOut;
-                    if (!nextExactOut.SequenceEqual(exactOutgoing[block]))
-                        exactOutgoing[block] = nextExactOut;
-                    if (!outgoingChanged)
+                    var unknown = GetUnknownWrittenRegions(instruction);
+                    var written = GetWrittenIdentities(instruction).ToArray();
+                    if (unknown == IrMemoryRegion.None && written.Length == 0)
                         continue;
+
+                    List<(int, int)> updates = [];
+                    for (var i = 0; i < regions.Length; i++)
+                    {
+                        if ((unknown & regions[i]) == 0)
+                            continue;
+                        var version = nextVersion++;
+                        updates.Add((i, version));
+                        for (var j = 0; j < exactIdentities.Length; j++)
+                        {
+                            if (exactIdentities[j].Region == regions[i])
+                                updates.Add((regions.Length + j, version));
+                        }
+                    }
+                    for (var i = 0; i < exactIdentities.Length; i++)
+                    {
+                        foreach (var write in written)
+                        {
+                            if (!exactIdentities[i].MayAlias(write))
+                                continue;
+                            updates.Add((regions.Length + i, nextVersion++));
+                            break;
+                        }
+                    }
+                    if (updates.Count != 0)
+                        writes.Add(instruction, updates);
+                }
+
+                var incoming = new Dictionary<IrBlock, int[]>();
+                var outgoing = new Dictionary<IrBlock, int[]>();
+                var mergeBase = new Dictionary<IrBlock, int>();
+                foreach (var block in routine.Blocks)
+                {
+                    incoming.Add(block, [.. initial]);
+                    outgoing.Add(block, [.. initial]);
+                    mergeBase.Add(block, nextVersion);
+                    nextVersion += width;
+                }
+
+                void ApplyWrites(IrInstruction instruction, int[] state)
+                {
+                    if (writes.TryGetValue(instruction, out var updates))
+                    {
+                        foreach (var (slot, version) in updates)
+                            state[slot] = version;
+                    }
+                }
+
+                var pending = new Queue<IrBlock>(routine.Blocks);
+                var queued = routine.Blocks.ToHashSet();
+                var scratch = new int[width];
+                while (pending.TryDequeue(out var block))
+                {
+                    queued.Remove(block);
+                    var input = incoming[block];
+                    if (block != routine.Entry && block.Predecessors.Count != 0)
+                    {
+                        outgoing[block.Predecessors[0]].CopyTo(input, 0);
+                        var merge = mergeBase[block];
+                        for (var i = 1; i < block.Predecessors.Count; i++)
+                        {
+                            var other = outgoing[block.Predecessors[i]];
+                            for (var slot = 0; slot < width; slot++)
+                            {
+                                if (input[slot] != other[slot])
+                                    input[slot] = merge + slot;
+                            }
+                        }
+                    }
+
+                    input.CopyTo(scratch, 0);
+                    foreach (var instruction in block.Instructions)
+                        ApplyWrites(instruction, scratch);
+                    var output = outgoing[block];
+                    if (scratch.AsSpan().SequenceEqual(output))
+                        continue;
+                    scratch.CopyTo(output, 0);
                     foreach (var successor in RoutineIr.GetSuccessors(block))
                     {
-                        if (queuedBlocks.Add(successor))
-                            pendingBlocks.Enqueue(successor);
+                        if (queued.Add(successor))
+                            pending.Enqueue(successor);
                     }
                 }
 
                 var before = new Dictionary<IrInstruction, Dictionary<IrMemoryRegion, int>>();
                 var exactBefore = new Dictionary<IrInstruction, Dictionary<IrMemoryIdentity, int>>();
+                var slots = new Dictionary<IrMemoryIdentity, int>();
+                for (var i = 0; i < exactIdentities.Length; i++)
+                    slots.Add(exactIdentities[i], regions.Length + i);
+
+                var merges = 0;
                 foreach (var block in routine.Blocks)
                 {
-                    var current = new Dictionary<IrMemoryRegion, int>(incoming[block]);
-                    var exactCurrent = new Dictionary<IrMemoryIdentity, int>(exactIncoming[block]);
+                    var current = incoming[block];
+                    if (CollectStatistics && block.Predecessors.Count > 1)
+                    {
+                        for (var i = regions.Length; i < width; i++)
+                        {
+                            var first = outgoing[block.Predecessors[0]][i];
+                            if (block.Predecessors.Any(pred => outgoing[pred][i] != first))
+                                merges++;
+                        }
+                    }
                     foreach (var instruction in block.Instructions)
                     {
-                        if (valueNumberable.Contains(instruction) &&
-                            (stateDependencies.GetValueOrDefault(instruction.Result!) |
-                                (IsReadOnlyCall(instruction)
-                                    ? instruction.CallSummary!.GetReadRegions()
-                                    : IrMemoryRegion.None)) is var dependencies &&
-                            dependencies != IrMemoryRegion.None)
-                            before[instruction] = regions.Where(region => (dependencies & region) != 0)
-                                .ToDictionary(region => region, region => current[region]);
                         if (valueNumberable.Contains(instruction))
                         {
-                            var identities = (identityDependencies.GetValueOrDefault(instruction.Result!) ?? []).Concat(
-                                IsReadOnlyCall(instruction)
-                                    ? instruction.CallSummary!.GetReadIdentities()
-                                    : []).ToHashSet();
-                            if (identities.Count != 0)
-                                exactBefore[instruction] = identities.ToDictionary(identity => identity,
-                                    identity => exactCurrent[identity]);
+                            var call = IsReadOnlyCall(instruction) ? instruction.CallSummary : null;
+                            var dependencies = stateDependencies.GetValueOrDefault(instruction.Result!) |
+                                (call?.GetReadRegions() ?? IrMemoryRegion.None);
+                            if (dependencies != IrMemoryRegion.None)
+                            {
+                                var snapshot = before[instruction] = [];
+                                for (var i = 0; i < regions.Length; i++)
+                                {
+                                    if ((dependencies & regions[i]) != 0)
+                                        snapshot.Add(regions[i], current[i]);
+                                }
+                            }
+                            var identities = identityDependencies.GetValueOrDefault(instruction.Result!);
+                            var reads = call?.GetReadIdentities();
+                            if (identities?.Count > 0 || reads?.Count > 0)
+                            {
+                                var snapshot = exactBefore[instruction] = [];
+                                if (identities != null)
+                                    foreach (var identity in identities)
+                                        snapshot[identity] = current[slots[identity]];
+                                if (reads != null)
+                                    foreach (var identity in reads)
+                                        snapshot[identity] = current[slots[identity]];
+                            }
                         }
-                        var unknownWrites = unknownWritesByInstruction[instruction];
-                        foreach (var region in regions.Where(region => (unknownWrites & region) != 0))
-                        {
-                            current[region] = writeVersions[(instruction, region)];
-                            foreach (var identity in exactIdentities.Where(identity => identity.Region == region))
-                                exactCurrent[identity] = writeVersions[(instruction, region)];
-                        }
-                        foreach (var identity in affectedIdentitiesByInstruction[instruction])
-                            exactCurrent[identity] = exactWriteVersions[(instruction, identity)];
+                        ApplyWrites(instruction, current);
                     }
                 }
-                return new MemoryVersionAnalysis(before, exactBefore)
-                {
-                    ExactMergeCount = routine.Blocks.Sum(block => exactIdentities.Count(identity =>
-                        block.Predecessors.Select(predecessor => exactOutgoing[predecessor][identity]).Distinct()
-                            .Skip(1).Any())),
-                };
+                return new MemoryVersionAnalysis(before, exactBefore) { ExactMergeCount = merges };
             }
         }
 
@@ -698,7 +704,38 @@ namespace Zilf.Emit.Intermediate
         /// <param name="callsOnly">Whether to number only read-only calls.</param>
         private void GlobalValueNumbering(RoutineIr routine, CfgAnalysis cfg, bool callsOnly)
         {
+            // Refresh phi operands even when this pass has no candidates.
             routine.RebuildPredecessors();
+            // The first replacement requires two matching original expressions. Hash collisions
+            // only cause extra work. Group offsets together since GVN canonicalizes nested offsets.
+            if (!CollectStatistics && !HasPotentialMatch())
+                return;
+
+            bool HasPotentialMatch()
+            {
+                var seen = new HashSet<int>();
+                foreach (var block in routine.Blocks)
+                {
+                    foreach (var instruction in block.Instructions)
+                    {
+                        if (instruction.Result == null || !IsGvnCandidate(instruction))
+                            continue;
+                        var opcode = instruction.Opcode;
+                        var hash = 0;
+                        if (opcode is IrOpcode.Add or IrOpcode.Subtract)
+                            opcode = IrOpcode.Add;
+                        else
+                        {
+                            foreach (var operand in instruction.Operands)
+                                hash ^= operand.Constant ?? operand.Id;
+                        }
+                        if (!seen.Add(HashCode.Combine(opcode, hash)))
+                            return true;
+                    }
+                }
+                return false;
+            }
+
             var blocks = routine.Blocks.ToArray();
             var stateDependencies = FindStateDependencies(blocks);
             var unknownStateDependencies = FindUnknownStateDependencies(blocks);
