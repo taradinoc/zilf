@@ -19,7 +19,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 
 namespace Zilf.Common.StringEncoding
 {
@@ -33,12 +32,13 @@ namespace Zilf.Common.StringEncoding
     {
         readonly struct AbbrevEntry
         {
-            public readonly Horspool Pattern;
+            public readonly string Text;
             public readonly byte Number;
 
             public AbbrevEntry(string text, byte number)
             {
-                Pattern = new Horspool(text);
+                ArgumentException.ThrowIfNullOrEmpty(text);
+                Text = text;
                 Number = number;
             }
         }
@@ -47,8 +47,8 @@ namespace Zilf.Common.StringEncoding
         {
             public int Compare(AbbrevEntry x, AbbrevEntry y)
             {
-                int d = y.Pattern.Text.Length - x.Pattern.Text.Length;
-                return d != 0 ? d : string.Compare(x.Pattern.Text, y.Pattern.Text, StringComparison.Ordinal);
+                int d = y.Text.Length - x.Text.Length;
+                return d != 0 ? d : string.Compare(x.Text, y.Text, StringComparison.Ordinal);
             }
         }
 
@@ -101,31 +101,32 @@ namespace Zilf.Common.StringEncoding
             Encode(str, size, mode, out _);
 
         /// <summary>
-        /// Replaces occurrences of abbreviated strings in the <see cref="StringBuilder"/> with Unicode private use characters.
+        /// Chooses the least costly parse using Wagner's algorithm. Each entry is the
+        /// selected abbreviation index or -1 for a literal.
         /// </summary>
-        /// <param name="sb">A <see cref="StringBuilder"/> containing the string to abbreviate, which may be modified in place.</param>
         /// <remarks>
-        /// This was based on Matthew Russotto's implementation of Robert A. Wagner's optimal parse algorithm.
+        /// This was originally based on Matthew Russotto's implementation of
+        /// Robert A. Wagner's optimal parse algorithm.
         /// </remarks>
-        private void Abbreviate(StringBuilder sb)
+        private int[] ChooseAbbreviations(string text)
         {
-            var abbrLocs = new List<int>?[sb.Length];
+            var abbrLocs = new List<int>?[text.Length];
             for (int i = 0; i < abbrevs.Count; i++)
             {
-                var idx = abbrevs[i].Pattern.FindIn(sb);
+                var idx = text.IndexOf(abbrevs[i].Text, StringComparison.Ordinal);
                 while (idx >= 0)
                 {
                     (abbrLocs[idx] ??= new()).Add(i);
-                    idx = abbrevs[i].Pattern.FindIn(sb, idx + 1);
+                    idx = text.IndexOf(abbrevs[i].Text, idx + 1, StringComparison.Ordinal);
                 }
             }
-            var minRemainingCost = new int[sb.Length + 1]; // Wagner's 'f' or 'F'
-            var chosenAbbr = new int[sb.Length]; // -1 for "no abbreviation"
-            minRemainingCost[sb.Length] = 0;
+            var minRemainingCost = new int[text.Length + 1]; // Wagner's 'f' or 'F'
+            var chosenAbbr = new int[text.Length]; // -1 for "no abbreviation"
+            minRemainingCost[text.Length] = 0;
             const int abbrRefCost = 2; // An abbreviation reference is 2 characters, always.
-            for (int idx = sb.Length - 1; idx >= 0; idx--)
+            for (int idx = text.Length - 1; idx >= 0; idx--)
             {
-                int charCost = GetCharCostInZchars(sb[idx]);
+                int charCost = GetCharCostInZchars(text[idx]);
                 minRemainingCost[idx] = minRemainingCost[idx + 1] + charCost;
                 chosenAbbr[idx] = -1;
                 var locs = abbrLocs[idx];
@@ -133,7 +134,7 @@ namespace Zilf.Common.StringEncoding
                 {
                     foreach (int abbrNo in locs)
                     {
-                        int abbrLen = abbrevs[abbrNo].Pattern.Text.Length;
+                        int abbrLen = abbrevs[abbrNo].Text.Length;
                         int costWithPattern = abbrRefCost + minRemainingCost[idx + abbrLen];
                         if (costWithPattern < minRemainingCost[idx])
                         {
@@ -143,27 +144,7 @@ namespace Zilf.Common.StringEncoding
                     }
                 }
             }
-            var replacements = new List<(int idx, int abbrNo)>();
-            for (int idx = 0; idx < sb.Length;)
-            {
-                if (chosenAbbr[idx] == -1)
-                {
-                    idx++;
-                }
-                else
-                {
-                    replacements.Add((idx, chosenAbbr[idx]));
-                    idx += abbrevs[chosenAbbr[idx]].Pattern.Text.Length;
-                }
-            }
-
-            // Must be done backwards so index values are still valid when we replace abbrs.
-            for (int i = replacements.Count - 1; i >= 0; i--)
-            {
-                var (idx, abbrNo) = replacements[i];
-                sb.Remove(idx, abbrevs[abbrNo].Pattern.Text.Length - 1);
-                sb[idx] = (char)(0xE000 + abbrevs[abbrNo].Number);
-            }
+            return chosenAbbr;
         }
 
         private int GetCharCostInZchars(char c)
@@ -194,14 +175,20 @@ namespace Zilf.Common.StringEncoding
                 Frozen = true;
 
             var temp = new List<byte>();
-            var sb = new StringBuilder(str);
+            var choices = noAbbrevs || abbrevs.Count == 0 ? null : ChooseAbbreviations(str);
 
-            if (!noAbbrevs)
-                Abbreviate(sb);
-
-            for (int i = 0; i < sb.Length; i++)
+            for (int i = 0; i < str.Length;)
             {
-                char c = sb[i];
+                if (choices != null && choices[i] >= 0)
+                {
+                    var entry = abbrevs[choices[i]];
+                    temp.Add((byte)(1 + entry.Number / 32));
+                    temp.Add((byte)(entry.Number % 32));
+                    i += entry.Text.Length;
+                    continue;
+                }
+
+                char c = str[i++];
                 if (c == ' ')
                 {
                     temp.Add(0);
@@ -210,12 +197,6 @@ namespace Zilf.Common.StringEncoding
                 {
                     temp.Add(5);
                     temp.Add(7);
-                }
-                else if (!noAbbrevs && c >= '\ue000' && c < '\ue060')
-                {
-                    int abbrNum = c - '\ue000';
-                    temp.Add((byte)(1 + abbrNum / 32));
-                    temp.Add((byte)(abbrNum % 32));
                 }
                 else
                 {

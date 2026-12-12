@@ -10,6 +10,8 @@ and this project adheres to
 
 - Improved optimizer performance.
 
+- Improved abbreviation finder performance.
+
 ## [1.10] (November 10, 2026)
 
 ### Added

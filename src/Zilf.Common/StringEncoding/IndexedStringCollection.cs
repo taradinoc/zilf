@@ -338,7 +338,7 @@ namespace Zilf.Common.StringEncoding
 
             if (originalLength > 0)
             {
-                int nonOverlappingCount = ComputeNonOverlappingCount(node, originalLength);
+                int nonOverlappingCount = ComputeNonOverlappingCount(node, CollectionsMarshal.AsSpan(stringSoFar));
                 int bestScore = evaluationFunction(costSoFar, nonOverlappingCount, CollectionsMarshal.AsSpan(stringSoFar));
                 leaderboard.Add(bestScore, CollectionsMarshal.AsSpan(stringSoFar));
             }
@@ -446,42 +446,53 @@ namespace Zilf.Common.StringEncoding
             if (node == null)
                 return 0;
 
-            return ComputeNonOverlappingCount(node, word.Length);
+            return ComputeNonOverlappingCount(node, word);
         }
 
         /// <summary>
         /// Computes the number of non-overlapping occurrences of a substring represented by a suffix tree node.
         /// </summary>
         /// <param name="node">The suffix tree node whose subtree contains all occurrences.</param>
-        /// <param name="substringLength">The length of the substring being counted.</param>
-        /// <returns>The number of non-overlapping occurrences.</returns>
-        private int ComputeNonOverlappingCount(INode<int> node, int substringLength)
+        /// <param name="word">The substring being counted, which may end partway along an edge.</param>
+        private static int ComputeNonOverlappingCount(INode<int> node, ReadOnlySpan<char> word)
         {
-            // Collect all occurrence positions grouped by source string
-            var byString = new Dictionary<int, List<int>>();
-            foreach (var (stringIndex, depth) in node.GetDataWithDepth())
+            // Overlap requires a proper suffix equal to a prefix. A leaf also has at most
+            // one occurrence per source because all its suffixes have the same depth.
+            if (node.ResultCount <= 1 || node.Edges.Count == 0 || word.Length <= 1 ||
+                !word[1..].Contains(word[0]) || !word[..^1].Contains(word[^1]))
             {
-                if (!byString.TryGetValue(stringIndex, out var positions))
-                    byString[stringIndex] = positions = [];
-                positions.Add(strings[stringIndex].Length - depth);
+                return node.ResultCount;
             }
 
+            // Sorting by source and decreasing suffix depth gives left-to-right positions
+            // without allocating a dictionary and a separate list for each source.
+            var positions = new List<(int source, int offset)>(node.ResultCount);
+            CollectPositions(node, positions);
+            positions.Sort();
+
             int total = 0;
-            foreach (var positions in byString.Values)
+            int previousSource = -1;
+            int nextOffset = 0;
+            foreach (var (source, offset) in positions)
             {
-                positions.Sort();
-                int lastEnd = int.MinValue;
-                foreach (var pos in positions)
+                if (source != previousSource || offset >= nextOffset)
                 {
-                    if (pos >= lastEnd)
-                    {
-                        total++;
-                        lastEnd = pos + substringLength;
-                    }
+                    total++;
+                    previousSource = source;
+                    nextOffset = offset + word.Length;
                 }
             }
 
             return total;
+        }
+
+        private static void CollectPositions(INode<int> node, List<(int source, int offset)> positions)
+        {
+            foreach (var source in node.Data)
+                positions.Add((source, -node.Depth));
+
+            foreach (var edge in node.Edges.Values)
+                CollectPositions(edge.Dest, positions);
         }
 
         /// <summary>

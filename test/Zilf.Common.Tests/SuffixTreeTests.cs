@@ -279,6 +279,36 @@ namespace Zilf.Common.Tests
             Assert.AreEqual(0, ssc.CountNonOverlappingOccurrences("xyz"));
         }
 
+        /// <summary>Checks suffix tree counts against a greedy scan, including partial edges and duplicate inputs.</summary>
+        [TestMethod]
+        public void NonOverlappingCountsMatchGreedyScan()
+        {
+            string[] texts = ["abababa", "ababa", "aaaaaaa", "abcabcab", "abababa", "aabaaabaa", "xyz"];
+            var index = new IndexedStringCollection(texts);
+            foreach (var text in texts)
+            {
+                for (int start = 0; start < text.Length; start++)
+                {
+                    for (int length = 1; length <= text.Length - start; length++)
+                    {
+                        var word = text.Substring(start, length);
+                        int expected = 0;
+                        foreach (var source in texts)
+                        {
+                            int offset = 0;
+                            while ((offset = source.IndexOf(word, offset, StringComparison.Ordinal)) >= 0)
+                            {
+                                expected++;
+                                offset += length;
+                            }
+                        }
+
+                        Assert.AreEqual(expected, index.CountNonOverlappingOccurrences(word), word);
+                    }
+                }
+            }
+        }
+
         [TestMethod]
         public void FindBestSubstrings_PrefersNonOverlappingCount()
         {
